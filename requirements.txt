@@ -1,0 +1,17 @@
+fastapi
+uvicorn[standard]
+transformers
+torch
+whisper
+pydub
+pyttsx3
+python-multipart
+soundfile
+
+# Optional / swapping backends
+faster-whisper
+coqui-tts
+ctranslate2
+gpt4all
+llama-cpp-python
+onnxruntime

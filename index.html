@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Voice Assistant</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Roboto, 'Segoe UI', Arial; background:#f6f7fb; color:#0b1220; margin:0; padding:0; }
+    .app { max-width:720px; margin:36px auto; padding:18px; background:#fff; border-radius:12px; box-shadow:0 6px 30px rgba(20,20,40,0.06); }
+    header { display:flex; justify-content:space-between; align-items:center; margin-bottom: 18px; }
+    h1 { margin:0; font-size:18px }
+    
+    .instructions-section { margin-bottom: 18px; padding: 12px; background: #f0f9ff; border-radius: 8px; border: 1px solid #bfdbfe; }
+    .instructions-section label { display: block; font-size: 13px; font-weight: 500; color: #1e40af; margin-bottom: 6px; }
+    .instructions-section textarea { width: 100%; min-height: 60px; padding: 8px; border: 1px solid #bfdbfe; border-radius: 6px; font-family: inherit; font-size: 13px; resize: vertical; }
+    .instructions-section small { display: block; margin-top: 4px; color: #64748b; font-size: 12px; }
+    
+    #chat { margin-top:18px; min-height:400px; max-height:60vh; overflow:auto; padding:12px; border-radius:8px; background:#f5f7fb; display:flex; flex-direction:column; gap:12px; }
+    .message { padding:12px 14px; border-radius:14px; max-width:80%; word-wrap:break-word; }
+    .user-message { background:#0b77ff; color:white; align-self:flex-end; margin-left:auto; }
+    .assistant-message { background:#e6eefc; color:#032a55; align-self:flex-start; }
+    .loading-message { background:#fef3c7; color:#92400e; align-self:flex-start; font-style: italic; animation: pulse 1.5s infinite; }
+    @keyframes pulse { 0%, 100% { opacity:1; } 50% { opacity:0.6; } }
+    
+    .controls { margin-top:12px; display:flex; gap:12px; align-items:center; }
+    button { padding:10px 18px; border-radius:8px; border:0; cursor:pointer; font-size:14px; font-weight:500; transition: all 0.2s; }
+    button:disabled { opacity:0.5; cursor:not-allowed; }
+    #startBtn { background:#10b981; color:white; }
+    #startBtn:hover:not(:disabled) { background:#059669; }
+    #recordBtn { background:#ef4444; color:white; }
+    #recordBtn:hover:not(:disabled) { background:#dc2626; }
+    #recordBtn.recording { background:#dc2626; animation: pulse 1.5s infinite; }
+    #endBtn { background:#6b7280; color:white; }
+    #endBtn:hover:not(:disabled) { background:#4b5563; }
+    #status { font-size:13px; color:#556; flex:1; text-align:right; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>🎙️ Voice Assistant</h1>
+      <div id="status">Configure instructions and click "Start"</div>
+    </header>
+
+    <div class="instructions-section">
+      <label for="systemInstructions">System Instructions (Instruction-tune the AI):</label>
+      <textarea id="systemInstructions" placeholder="You are a helpful voice assistant. Be concise and friendly.">You are a helpful, friendly voice assistant. Keep your responses concise and conversational, as if speaking to someone. Be warm and engaging.</textarea>
+      <small>💡 These instructions guide how the AI behaves in the conversation</small>
+    </div>
+
+    <div id="chat" aria-live="polite"></div>
+
+    <div class="controls">
+      <button id="startBtn">Start Conversation</button>
+      <button id="recordBtn" disabled>🎤 Click to Record</button>
+      <button id="endBtn" disabled>End Conversation</button>
+    </div>
+  </div>
+
+  <script>
+    const apiBase = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' ? 'http://localhost:8000' : ''
+
+    const chat = document.getElementById('chat')
+    const status = document.getElementById('status')
+    const startBtn = document.getElementById('startBtn')
+    const recordBtn = document.getElementById('recordBtn')
+    const endBtn = document.getElementById('endBtn')
+    const systemInstructions = document.getElementById('systemInstructions')
+
+    let sessionId = null
+    let mediaRecorder = null
+    let recordedChunks = []
+    let isRecording = false
+    let loadingMessageEl = null
+
+    function addMessage(text, isUser = false) {
+      const div = document.createElement('div')
+      div.className = `message ${isUser ? 'user-message' : 'assistant-message'}`
+      div.textContent = text
+      chat.appendChild(div)
+      chat.scrollTop = chat.scrollHeight
+      return div
+    }
+
+    function showLoading(text = 'Thinking...') {
+      if (loadingMessageEl) loadingMessageEl.remove()
+      loadingMessageEl = document.createElement('div')
+      loadingMessageEl.className = 'message loading-message'
+      loadingMessageEl.textContent = '⏳ ' + text
+      chat.appendChild(loadingMessageEl)
+      chat.scrollTop = chat.scrollHeight
+      return loadingMessageEl
+    }
+
+    function hideLoading() {
+      if (loadingMessageEl) {
+        loadingMessageEl.remove()
+        loadingMessageEl = null
+      }
+    }
+
+    async function playAudio(audioBase64) {
+      try {
+        const audio = new Audio(`data:audio/wav;base64,${audioBase64}`)
+        await audio.play()
+      } catch (e) {
+        console.error('Audio playback error:', e)
+      }
+    }
+
+    async function ensureMedia() {
+      if (mediaRecorder) return
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      mediaRecorder = new MediaRecorder(stream)
+      mediaRecorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size) recordedChunks.push(ev.data)
+      }
+    }
+
+    // Start conversation
+    startBtn.addEventListener('click', async () => {
+      const instructions = systemInstructions.value.trim()
+      if (!instructions) {
+        alert('Please enter system instructions first!')
+        return
+      }
+
+      status.textContent = 'Starting conversation...'
+      startBtn.disabled = true
+      showLoading('Starting AI...')
+      
+      try {
+        const res = await fetch(apiBase + '/start', { 
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ system_instructions: instructions })
+        })
+        const data = await res.json()
+        
+        hideLoading()
+        
+        if (data.error) {
+          status.textContent = 'Error: ' + data.error
+          startBtn.disabled = false
+          return
+        }
+        
+        sessionId = data.session_id
+        addMessage(data.text, false)
+        await playAudio(data.audio_base64)
+        
+        // Enable recording and end buttons
+        recordBtn.disabled = false
+        endBtn.disabled = false
+        systemInstructions.disabled = true
+        status.textContent = 'Ready - Click to record'
+        
+      } catch (e) {
+        console.error(e)
+        hideLoading()
+        status.textContent = 'Error starting conversation'
+        startBtn.disabled = false
+      }
+    })
+
+    // Record button (toggle on/off)
+    recordBtn.addEventListener('click', async () => {
+      if (!isRecording) {
+        // Start recording
+        status.textContent = 'Recording... Click again to stop'
+        recordBtn.textContent = '⏹️ Stop Recording'
+        recordBtn.classList.add('recording')
+        
+        try {
+          await ensureMedia()
+          if (mediaRecorder.state === 'recording') return
+          recordedChunks = []
+          mediaRecorder.start()
+          isRecording = true
+        } catch (e) {
+          console.error(e)
+          status.textContent = 'Microphone unavailable'
+          recordBtn.textContent = '🎤 Click to Record'
+          recordBtn.classList.remove('recording')
+        }
+      } else {
+        // Stop recording and send
+        recordBtn.disabled = true
+        recordBtn.classList.remove('recording')
+        showLoading('Processing your message...')
+        
+        if (mediaRecorder && mediaRecorder.state === 'recording') {
+          mediaRecorder.stop()
+          // Wait for data to be available
+          await new Promise(r => setTimeout(r, 150))
+          
+          const blob = new Blob(recordedChunks, { type: 'audio/webm' })
+          recordedChunks = []
+          isRecording = false
+          
+          try {
+            const fd = new FormData()
+            fd.append('file', blob, 'recording.webm')
+            if (sessionId) {
+              fd.append('session_id', sessionId)
+            }
+            
+            const res = await fetch(apiBase + '/message', { method: 'POST', body: fd })
+            const data = await res.json()
+            
+            hideLoading()
+            
+            if (data.error) {
+              addMessage('Error: ' + data.error, false)
+            } else {
+              addMessage(data.user_text, true)
+              addMessage(data.assistant_text, false)
+              await playAudio(data.audio_base64)
+            }
+            
+            status.textContent = 'Ready to record'
+            recordBtn.disabled = false
+            recordBtn.textContent = '🎤 Click to Record'
+            
+          } catch (e) {
+            console.error(e)
+            hideLoading()
+            status.textContent = 'Error processing message'
+            recordBtn.disabled = false
+            recordBtn.textContent = '🎤 Click to Record'
+          }
+        }
+      }
+    })
+
+    // End conversation
+    endBtn.addEventListener('click', () => {
+      sessionId = null
+      chat.innerHTML = ''
+      recordBtn.disabled = true
+      endBtn.disabled = true
+      startBtn.disabled = false
+      systemInstructions.disabled = false
+      recordBtn.textContent = '🎤 Click to Record'
+      recordBtn.classList.remove('recording')
+      isRecording = false
+      hideLoading()
+      status.textContent = 'Conversation ended - Configure and click "Start" again'
+    })
+  </script>
+</body>
+</html>

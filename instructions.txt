@@ -1,0 +1,415 @@
+Below is a **copy-paste-ready** `instructions.txt` you can drop directly into VS Code.
+It is written specifically for **Claude Sonnet 4.5 on GitHub Copilot**, so it explains the architecture, the file structure, and exactly how to implement the system — **with clear, modular guidance for swapping in different local LLM, STT, and TTS models**.
+
+---
+
+# ✅ **instructions.txt**
+
+## *(Copy/paste everything below this line)*
+
+# **Local Voice LLM System — Implementation Instructions**
+
+These instructions explain how to build a **fully local**, **browser-based voice interface** that works like a lightweight on-device ChatGPT Voice clone — using **local STT**, **local LLM**, and **local TTS**, with no cloud APIs.
+
+The target stack:
+
+* **Frontend:** `index.html` (plain HTML + JS)
+* **Backend:** `server.py` (FastAPI)
+* **Models:** modular + swappable (Whisper, TinyLlama, llama.cpp models, Coqui TTS, pyttsx3, etc.)
+* **Repo Files:**
+
+  * `server.py`
+  * `index.html`
+  * `requirements.txt`
+  * `README.md`
+
+Your goal: **Implement the full working project exactly as described below.**
+Claude/GitHub Copilot should follow these instructions when writing the code.
+
+---
+
+# -------------------------------
+
+# **1. Overall System Workflow**
+
+# -------------------------------
+
+### **Sequence (must follow this exactly):**
+
+1. User opens the browser and clicks **Start Conversation**.
+2. Browser immediately calls the backend `/start` endpoint.
+3. Backend:
+
+   * Generates the **first assistant message** using the local LLM.
+   * Synthesizes the assistant message as local audio.
+4. Browser plays the audio and displays the assistant’s text bubble.
+5. User holds a microphone button to record audio.
+6. Browser sends the recorded audio blob to `/message`.
+7. Backend:
+
+   * Converts audio blob → WAV
+   * Runs **local STT** (Whisper or alternate STT model)
+   * Passes recognized text to the **local LLM**
+   * LLM generates assistant response
+   * Local TTS synthesizes assistant audio
+8. Browser receives text + audio, displays the text, and plays the audio.
+9. Conversation continues naturally with low friction.
+
+Everything runs **fully local**:
+
+* **No OpenAI**
+* **No cloud API calls**
+* **No external network access required**
+
+---
+
+# ---------------------------------------
+
+# **2. Code Architecture Requirements**
+
+# ---------------------------------------
+
+## **Files to create (exact names):**
+
+* `server.py`
+* `index.html`
+* `requirements.txt`
+* `README.md`
+
+---
+
+# --------------------------------------
+
+# **3. Backend Requirements (server.py)**
+
+# --------------------------------------
+
+### Use **FastAPI + Uvicorn**.
+
+### Implement two endpoints:
+
+---
+
+## **POST /start**
+
+Purpose: **assistant speaks first**
+
+Returns JSON:
+
+```json
+{
+  "text": "<assistant_text>",
+  "audio_base64": "<base64_wav>"
+}
+```
+
+---
+
+## **POST /message**
+
+Purpose: handle user audio → STT → LLM → TTS.
+
+Input:
+
+* multipart/form-data
+
+  * `file`: audio blob (webm/wav)
+
+Returns:
+
+```json
+{
+  "user_text": "<transcribed_text>",
+  "assistant_text": "<llm_response>",
+  "audio_base64": "<base64_wav>"
+}
+```
+
+---
+
+# -------------------------------------------------------------
+
+# **4. Model Architecture — Make Everything Modular & Swappable**
+
+# -------------------------------------------------------------
+
+The backend must provide **clean model abstraction functions** so developers can easily switch models without rewriting server logic.
+
+### Required abstraction layer:
+
+### **A. Speech-to-Text (STT) module**
+
+Function:
+
+```python
+def transcribe_audio(audio_bytes: bytes) -> str:
+    ...
+```
+
+This must be swappable:
+
+Supported backends:
+
+* **OpenAI Whisper (python package)**
+* **faster-whisper**
+* **whisper.cpp (via subprocess)**
+* **Any local encoder-decoder STT**
+
+---
+
+### **B. Local LLM module**
+
+Function:
+
+```python
+def run_llm(prompt: str) -> str:
+    ...
+```
+
+Supports:
+
+* **HuggingFace Transformers models** (TinyLlama 1.1B, Phi-2, GPTNeo, etc.)
+* **llama.cpp local GGUF models**
+* **gpt4all models**
+* **Any instruct-tuned local model**
+
+Implementation MUST detect whether to load:
+
+* CPU quantized
+* GPU accelerated
+* gguf-based llama.cpp
+* transformers-based models
+
+The model choice must be controllable via environment variable:
+
+```
+LLM_BACKEND=transformers|llamacpp|gpt4all
+LLM_MODEL_PATH=/path/to/model
+```
+
+---
+
+### **C. Text-to-Speech (TTS) module**
+
+Function:
+
+```python
+def synthesize_speech(text: str) -> bytes:
+    # returns wav audio bytes
+```
+
+Supported backends:
+
+* **pyttsx3** (offline, built-in OS voices)
+* **Coqui TTS**
+* **XTTS v2**
+* **ONNX-based TTS engines**
+
+Expose environment variable:
+
+```
+TTS_BACKEND=pyttsx3|coqui|onnx
+```
+
+---
+
+# --------------------------------------------------
+
+# **5. Frontend Requirements (index.html + JS)**
+
+# --------------------------------------------------
+
+The HTML file must include:
+
+### **UI:**
+
+* Chat window with bubble UI
+* “Start Conversation” button
+* “Hold to Record” microphone button
+* Status text element
+
+### **Behavior:**
+
+1. When **Start Conversation** clicked:
+
+   * Send POST → `/start`
+   * Display assistant message bubble
+   * Play returned audio
+
+2. When microphone button is **held**:
+
+   * Use `MediaRecorder` to record audio
+   * On release, stop recording & send audio blob → `/message`
+
+3. After receiving JSON:
+
+   * Display user bubble (recognized text)
+   * Display assistant bubble (LLM text)
+   * Play assistant audio (base64 wav)
+
+### **Audio requirements:**
+
+* Should support playback via:
+
+  ```js
+  new Audio("data:audio/wav;base64,...").play()
+  ```
+
+---
+
+# -------------------------------------------
+
+# **6. requirements.txt Requirements**
+
+# -------------------------------------------
+
+Must include:
+
+```
+fastapi
+uvicorn[standard]
+transformers
+torch
+whisper
+pydub
+pyttsx3
+python-multipart
+soundfile
+```
+
+Optional (if swapping models):
+
+```
+faster-whisper
+coqui-tts
+ctranslate2
+gpt4all
+llama-cpp-python
+onnxruntime
+```
+
+Also note:
+**ffmpeg MUST be installed on the system**
+(`sudo apt install ffmpeg` or `brew install ffmpeg`)
+
+---
+
+# --------------------------------------
+
+# **7. README.md Requirements**
+
+# --------------------------------------
+
+README must explain:
+
+* Full local setup
+* How to run backend
+* How to open frontend
+* How to customize which models are used
+* Environment variables for swapping:
+
+  * LLM_BACKEND
+  * LLM_MODEL_PATH
+  * WHISPER_MODEL
+  * TTS_BACKEND
+
+Also include performance notes & troubleshooting.
+
+---
+
+# ---------------------------------------------
+
+# **8. Implementation Constraints / Important**
+
+# ---------------------------------------------
+
+### The system **must**:
+
+* Run 100% locally
+* Use **no cloud** inference
+* Work offline
+* Use base64 audio transfer
+* Handle browser WebM → WAV conversion
+* Use a **single-page frontend**
+* Keep code readable + modular
+
+### The backend must:
+
+* Cleanly separate STT, LLM, and TTS layers
+* Make models changeable with minimal code changes
+* Support adding more models easily
+
+---
+
+# -------------------------------------------------
+
+# **9. Backend Pseudocode (Claude should follow)**
+
+# -------------------------------------------------
+
+```
+load_env()
+
+load_stt_backend(WHISPER_MODEL)
+load_llm_backend(LLM_BACKEND, LLM_MODEL_PATH)
+load_tts_backend(TTS_BACKEND)
+
+@app.post("/start")
+  llm_text = run_llm(initial_prompt)
+  wav = synthesize_speech(llm_text)
+  return { text, base64(wav) }
+
+@app.post("/message")
+  audio_bytes = decode_blob()
+  wav = convert_to_wav(audio_bytes)
+  user_text = transcribe_audio(wav)
+  assistant_text = run_llm(f"User: {user_text}\nAssistant:")
+  wav = synthesize_speech(assistant_text)
+  return { user_text, assistant_text, base64(wav) }
+```
+
+---
+
+# ------------------------------------------
+
+# **10. Final Notes for Developer (Claude)**
+
+# ------------------------------------------
+
+When generating the actual code:
+
+### **Make sure the model-loading code is modular, e.g.:**
+
+```python
+class LLMBackend:
+    def __init__(...):
+        ...
+    def generate(self, prompt: str) -> str:
+        ...
+```
+
+with a factory function:
+
+```python
+def load_llm_backend(name, model_path):
+    if name == "transformers":
+        return TransformersBackend(model_path)
+    elif name == "llamacpp":
+        return LlamaCppBackend(model_path)
+    elif name == "gpt4all":
+        return GPT4AllBackend(model_path)
+```
+
+### Same for STT and TTS.
+
+### Do NOT hardcode the model names.
+
+Everything must be configurable.
+
+---
+
+# END OF FILE
+
+---
+
+*(Copy/paste all text above directly into `instructions.txt`)*
